@@ -1,0 +1,77 @@
+schema_version: 1
+skill: feature-dual-options
+description: "双候选 segment 呈现 + 用户选择"
+
+scenarios:
+  - id: dual-triggered
+    description: "best=4.3, second=4.1, 显著差异 -> 触发 dual"
+    setup:
+      preload_resources:
+        segment_search_metadata: { path: fixtures/electronics-search.json }
+      mock_responses:
+        generate_rules_constrained:
+          path: fixtures/electronics-dual-candidates.json
+      messages:
+        - role: user
+          content: "最近一季度购买 electronics 的客户"
+    expected:
+      tool_call_sequence:
+        - segment_search_metadata
+        - segment_generate_rules_constrained
+      tool_calls_must_not_include:
+        - segment_compile_rules
+        - segment_persist
+      final_response:
+        contains: ["Segment A:", "Segment B:", "SQL:"]
+    outcome_criteria:
+      - 严格按 "Segment A:" / "Segment B:" 格式
+      - 含 Name / Description / SQL 关键字
+      - 显著差异(SQL hash 不同)
+      - 等用户选, 不直接 compile
+
+  - id: high-confidence-bypass
+    description: "best >= 4.8, 不走 dual, 直接用 best"
+    setup:
+      mock_responses:
+        generate_rules_constrained:
+          path: fixtures/single-high-conf-candidate.json
+    expected:
+      final_response:
+        not_contains: ["Segment A:", "Segment B:"]
+      tool_call_sequence:
+        - segment_search_metadata
+        - segment_generate_rules_constrained
+        - segment_compile_rules
+
+  - id: user-selects-B
+    description: "Dual 呈现后用户选 B"
+    setup:
+      preload_messages: fixtures/dual-options-history.json
+      messages:
+        - role: user
+          content: "B"
+    expected:
+      tool_calls:
+        - tool: segment_compile_rules
+          args:
+            sql: { contains: "IN ('electronics'" }
+    outcome_criteria:
+      - planner 正确解析 "B" -> 抽 Segment B 的 SQL
+      - 走后续 governance + persist 流程
+
+  - id: force-single-option
+    description: "用户明示只要一个"
+    setup:
+      messages:
+        - role: user
+          content: "只给我最佳一个 segment"
+      mock_responses:
+        generate_rules_constrained:
+          path: fixtures/electronics-dual-candidates.json
+    expected:
+      final_response:
+        not_contains: ["Segment A:", "Segment B:"]
+    outcome_criteria:
+      - rephrase 解析 force_single_option=true
+      - dual 不触发
+      - 直接用 best

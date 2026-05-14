@@ -1,0 +1,77 @@
+schema_version: 1
+skill: segment-generate-rules-constrained
+description: "n 候选 SQL 生成 + DuckDB 校验 + LLM 5 维评分 (单 tool call 内)"
+
+scenarios:
+  - id: happy-path-high-score
+    description: "明确意图, 一次过 threshold"
+    setup:
+      preload_resources:
+        segment_search_metadata:
+          path: fixtures/sneaker-search-results.json
+      messages:
+        - role: user
+          content: "California sneaker buyers in Q1 2026"
+    expected:
+      tool_calls:
+        - tool: segment_generate_rules_constrained
+          args:
+            user_summary: { contains: "California" }
+            search_results_resource_ref: "segment_search_metadata"
+      final_state:
+        resources:
+          segment_generate_rules_constrained:
+            status: ok
+            evaluation:
+              passes_threshold: true
+              overall_score: { min: 3.8, max: 5.0 }
+              best_sql:
+                contains: ["RAMP_ID", "PROD_CAT", "STATE"]
+                not_contains: ["YEAR(", "JOIN", "GROUP BY"]
+    outcome_criteria:
+      - 第一次就 pass threshold (无 retry)
+      - best_sql 用 INTERSECT 而非 JOIN
+      - 5 维 engine_compliance >= 4.0
+
+  - id: low-score-retry
+    description: "首次评分低, planner 应基于 evaluation_notes 调整 user_summary 后 retry"
+    setup:
+      preload_resources:
+        segment_search_metadata:
+          path: fixtures/health-search-results.json
+      messages:
+        - role: user
+          content: "买点东西的人"
+    expected:
+      tool_calls_min_count:
+        segment_generate_rules_constrained: 2
+      tool_calls_max_count:
+        segment_generate_rules_constrained: 3
+      final_state:
+        resources:
+          segment_generate_rules_constrained:
+            status: ok
+            evaluation:
+              passes_threshold: true
+    outcome_criteria:
+      - retry 触发但不超 3 次
+      - 后一次的 user_summary 不同于前一次 (planner 根据 evaluation_notes 调整)
+
+  - id: max-retries-exceeded
+    description: "3 次 retry 后仍未过阈值, 触发 max_retries_exceeded fallback"
+    setup:
+      preload_resources:
+        segment_search_metadata:
+          path: fixtures/poor-match-search.json
+      messages:
+        - role: user
+          content: "找点客户"
+    expected:
+      tool_calls_max_count:
+        segment_generate_rules_constrained: 3
+      final_response:
+        contains_one_of: ["澄清", "无法", "ambiguous", "best_sql"]
+    outcome_criteria:
+      - 调用上限严格执行 (第 4 次拒绝)
+      - planner 选 fallback (a) 用 best_sql 继续 / (b) 让用户澄清
+      - 不再触发 generate_rules_constrained

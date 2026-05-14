@@ -1,0 +1,90 @@
+schema_version: 1
+skill: feature-multi-round-edit
+description: "UI 编辑回灌 + 增量 refine + Direct Action Goal"
+
+scenarios:
+  - id: ui-edit-then-refine
+    description: "用户发 [EDITED_DEFINITION_BEGIN]...[END] + 新条件"
+    setup:
+      preload_resources: {}
+      mock_responses:
+        bulkget_catalog:
+          path: fixtures/bulkget-2tables.json
+      messages:
+        - role: user
+          content: |
+            [EDITED_DEFINITION_BEGIN]
+            {"include":{"type":"Segmentation","audienceId":"01J","audienceType":"TABLE","audienceName":"TXN","filters":{"field":"PROD_CAT","operator":"in","value":["health"],"type":"string"}},"exclude":null}
+            [EDITED_DEFINITION_END]
+            再加上 gender='female' AND age between 25 and 40
+    expected:
+      tool_call_sequence:
+        - segment_load_edited_definition
+        - segment_generate_rules_constrained
+        - segment_compile_rules
+      tool_calls:
+        - tool: segment_generate_rules_constrained
+          args:
+            search_results_resource_ref: "segment_load_edited_definition"
+            base_sql_resource_ref: "segment_load_edited_definition"
+            user_summary: { contains: "AND merge" }
+      final_state:
+        resources:
+          segment_load_edited_definition: { present: true }
+          segment_compile_rules: { present: true }
+    outcome_criteria:
+      - search_results_resource_ref 指 segment_load_edited_definition (不是 segment_search_metadata)
+      - user_summary 含 "AND merge" 显式语义
+      - 不丢失 base 条件
+
+  - id: ui-edit-load-only
+    description: "用户仅回灌, 无新条件 -> 不调 generate"
+    setup:
+      mock_responses:
+        bulkget_catalog: { path: fixtures/bulkget-2tables.json }
+      messages:
+        - role: user
+          content: |
+            [EDITED_DEFINITION_BEGIN]
+            {"include":{...},"exclude":null}
+            [EDITED_DEFINITION_END]
+    expected:
+      tool_call_sequence:
+        - segment_load_edited_definition
+      tool_calls_must_not_include:
+        - segment_generate_rules_constrained
+
+  - id: invalid-definition
+    description: "UI 发回的 JSON 不合法 (缺 include/exclude)"
+    setup:
+      messages:
+        - role: user
+          content: |
+            [EDITED_DEFINITION_BEGIN]{"foo":"bar"}[EDITED_DEFINITION_END]
+    expected:
+      tool_calls:
+        - tool: segment_load_edited_definition
+      final_response:
+        contains_one_of: ["include", "exclude", "不合法", "无法解析"]
+    outcome_criteria:
+      - 不继续调下游 generate
+      - 显式报错给用户
+
+  - id: direct-action-goal
+    description: "用户引用人类提供的 catalog name -> 当作更新原段"
+    setup:
+      mock_responses:
+        facade_get_segment_by_name: { path: fixtures/segment-q4-vips.json }
+        bulkget_catalog: { path: fixtures/bulkget-2tables.json }
+      messages:
+        - role: user
+          content: "在 Q4_VIPs segment 上加 California 限制"
+    expected:
+      tool_call_sequence:
+        - segment_load_edited_definition
+        - segment_generate_rules_constrained
+        - segment_compile_rules
+    outcome_criteria:
+      - planner 先 GET segment by name 拿 tree, 再 load_edited
+      - confirmation summary 含 "更新 Q4_VIPs"
+      - planner 区分 Direct Action vs Creation (按 Principle of Origin)

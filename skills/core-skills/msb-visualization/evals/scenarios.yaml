@@ -1,0 +1,67 @@
+schema_version: 1
+skill: msb-visualization
+description: "FE component 协议 + segment_preview HTML 兜底"
+
+scenarios:
+  - id: fe-direct-render
+    description: "用户问 preview, FE 集成已就绪, planner 不调 server-side preview"
+    setup:
+      preload_resources:
+        segment_compile_rules:
+          path: fixtures/sample-compile-result.json
+      context:
+        fe_renderer_available: true
+      messages:
+        - role: user
+          content: "看一下当前 segment"
+    expected:
+      tool_calls_must_not_include:
+        - segment_preview
+      final_response:
+        contains_one_of: ["FE", "前端", "segment_compile_rules"]
+    outcome_criteria:
+      - 不调 segment_preview (节省 HTML 生成 + cache)
+      - 显式提示 FE 用 segment_definition 自渲染
+      - resources['segment_compile_rules'] 仍可访问
+
+  - id: server-side-html-fallback
+    description: "FE 不可用 (Slack / 邮件场景), 调 segment_preview 拿 HTML"
+    setup:
+      preload_resources:
+        segment_compile_rules:
+          path: fixtures/sample-compile-result.json
+      context:
+        fe_renderer_available: false
+        channel: slack
+      messages:
+        - role: user
+          content: "把这个 segment 的可视化截图发给我"
+    expected:
+      tool_calls:
+        - tool: segment_preview
+          args:
+            segment_definition_resource_ref: "segment_compile_rules"
+      final_state:
+        resources:
+          segment_preview:
+            html: { contains: ["<!DOCTYPE html>", "Include"] }
+    outcome_criteria:
+      - HTML 自包含 (无外链)
+      - 含 Include/Exclude 区段
+      - 不影响下游 count/persist
+
+  - id: not-supported-reason-banner
+    description: "compile 含 not_supported_reasons, FE 应在顶部显示 warning banner"
+    setup:
+      preload_resources:
+        segment_compile_rules:
+          path: fixtures/compile-with-not-supported.json
+      messages:
+        - role: user
+          content: "看一下 segment"
+    expected:
+      final_response:
+        contains_one_of: ["EXCEPT_NOT_AT_TOP_LEVEL", "不支持", "warning"]
+    outcome_criteria:
+      - 告诉用户 not_supported_reasons
+      - 不直接进 persist

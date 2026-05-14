@@ -1,0 +1,78 @@
+schema_version: 1
+skill: feature-large-tool-response
+description: "ResourceMiddleware 自动缓存 + *_resource_ref 注入"
+
+scenarios:
+  - id: large-payload-cached
+    description: "search_metadata 返回 > 2000 chars, 自动缓存"
+    setup:
+      mock_responses:
+        vector_search_v2: { path: fixtures/large-search-results.json }
+      messages:
+        - role: user
+          content: "找客户"
+    expected:
+      tool_message_content:
+        segment_search_metadata:
+          contains: ["available_fields", "hint", "resource_ref"]
+          max_length: 2000
+      final_state:
+        resources:
+          segment_search_metadata: { present: true, payload_size: { min: 2000 } }
+    outcome_criteria:
+      - ToolMessage.content 是 compact 版本 < 2000 字符
+      - 完整 payload 在 resources
+
+  - id: resource-ref-injection
+    description: "planner 用 search_results_resource_ref, middleware 正确注入"
+    setup:
+      preload_resources:
+        segment_search_metadata: { path: fixtures/large-search-results.json }
+      planner_emit:
+        tool_call:
+          name: segment_generate_rules_constrained
+          args:
+            user_summary: "test"
+            search_results_resource_ref: "segment_search_metadata"
+    expected:
+      tool_received_args:
+        segment_generate_rules_constrained:
+          search_results: { type: array, min_length: 1 }
+    outcome_criteria:
+      - tool 收到的 search_results 是 list (不是 string)
+      - middleware 找对了 field
+
+  - id: small-payload-not-cached
+    description: "segment_count 返回 < 2000 chars, 不缓存"
+    setup:
+      mock_responses:
+        facade_count: { status: 200, body: { "count": 100 } }
+      preload_resources:
+        segment_compile_rules: { path: fixtures/sample-compile-result.json }
+    expected:
+      tool_message_content:
+        segment_count:
+          not_contains: ["available_fields", "hint"]
+      final_state:
+        resources:
+          segment_count: { absent: true }
+    outcome_criteria:
+      - count payload 直接进 messages
+      - 不进 resources
+
+  - id: missing-cached-resource
+    description: "planner 引用了不存在的 resource_ref"
+    setup:
+      preload_resources: {}
+      planner_emit:
+        tool_call:
+          name: segment_count
+          args:
+            segment_definition_resource_ref: "segment_compile_rules"
+    expected:
+      tool_received_args:
+        segment_count:
+          segment_definition: { value: null }
+    outcome_criteria:
+      - tool 收到 None 而非 string
+      - tool 内部应返回 success=false

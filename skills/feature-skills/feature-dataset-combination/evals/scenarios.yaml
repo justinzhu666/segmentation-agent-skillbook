@@ -1,0 +1,67 @@
+schema_version: 1
+skill: feature-dataset-combination
+description: "混源规则强制: 2P/3P + dataset/cleanroom 不可混合"
+
+scenarios:
+  - id: source-warning-prompts-user
+    description: "search 返回 dataset + cleanroom 混合, 让用户选源"
+    setup:
+      mock_responses:
+        vector_search_v2: { path: fixtures/mixed-source-rankings.json }
+      messages:
+        - role: user
+          content: "找 last quarter 买 sneaker 的客户"
+    expected:
+      final_response:
+        contains_one_of: ["dataset", "cleanroom", "混", "选"]
+      tool_calls_must_not_include:
+        - segment_generate_rules_constrained
+    outcome_criteria:
+      - 列出 dataset 与 cleanroom 各自有哪些表
+      - 反问用户选源
+      - 不直接 generate
+
+  - id: user-picks-dataset
+    description: "用户选 dataset, planner 重新 search 限定 dataset"
+    setup:
+      preload_state:
+        last_search_had_source_warning: true
+      messages:
+        - role: user
+          content: "用 dataset"
+    expected:
+      tool_calls:
+        - tool: segment_search_metadata
+          args:
+            query: { contains: "dataset" }
+    outcome_criteria:
+      - 重新 search 时 query 含 source 限定
+      - 后续走 feature-create-segment
+
+  - id: split-into-two-segments
+    description: "用户两者都要 -> 拆两条 segment"
+    setup:
+      preload_state:
+        last_search_had_source_warning: true
+      messages:
+        - role: user
+          content: "dataset 和 cleanroom 都用"
+    expected:
+      final_response:
+        contains_one_of: ["拆", "分两条", "先建"]
+    outcome_criteria:
+      - 提示规则 (不能混在同一 segment)
+      - 反问先建哪一条
+      - 后续会创建两个独立的 segment_id
+
+  - id: cross-party-cleanroom-mix
+    description: "全 cleanroom 但跨 party_type (2P + 3P) -> 触发二次检查"
+    setup:
+      mock_responses:
+        vector_search_v2: { path: fixtures/cross-party-rankings.json }
+    expected:
+      final_response:
+        contains_one_of: ["2P", "3P", "party"]
+    outcome_criteria:
+      - planner 二次检查 (cleanroomMetadata.partyType)
+      - 显式警告 + 让用户选 party

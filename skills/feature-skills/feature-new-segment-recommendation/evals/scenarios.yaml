@@ -1,0 +1,60 @@
+schema_version: 1
+skill: feature-new-segment-recommendation
+description: "冷启 / 无 draft segment 时主动推荐 N 条候选模板"
+
+scenarios:
+  - id: full-cold-start
+    description: "完全冷启 + 用户给领域词"
+    setup:
+      mock_responses:
+        vector_search_v2: { path: fixtures/retail-search-results.json }
+      messages:
+        - role: user
+          content: "给我推荐几个零售相关的 segment"
+    expected:
+      tool_call_sequence:
+        - segment_search_metadata
+      tool_calls_must_not_include:
+        - segment_compile_rules
+        - segment_persist
+      final_response:
+        contains_one_of:
+          - "Recent Purchasers"
+          - "Lapsed Buyers"
+          - "High-Value"
+          - "Category Loyalists"
+          - "New Audience"
+        contains: ["1.", "2.", "3."]
+    outcome_criteria:
+      - 给出 3-5 条候选
+      - 每条含名字 + 描述 + 表/字段
+      - 名字含 "_Suggested_" 后缀
+      - 不直接 compile 或 persist
+
+  - id: no-domain-clarify
+    description: "用户没给领域 -> 反问"
+    setup:
+      messages:
+        - role: user
+          content: "给我推荐几个 segment"
+    expected:
+      tool_calls_must_not_include:
+        - segment_search_metadata
+      final_response:
+        contains_one_of: ["领域", "domain", "零售", "金融", "媒体"]
+
+  - id: partial-criteria-injected
+    description: "用户给了部分 criteria, 推荐含其约束"
+    setup:
+      mock_responses:
+        vector_search_v2: { path: fixtures/high-value-search.json }
+      messages:
+        - role: user
+          content: "帮我做高价值客户 segment, 但我不知道怎么定义"
+    expected:
+      final_response:
+        contains: ["loyalty", "客单价"]
+    outcome_criteria:
+      - 推荐围绕"高价值"
+      - 给 ≥ 3 种 high-value 定义供选
+      - 每种 ground 在真实 catalog 字段

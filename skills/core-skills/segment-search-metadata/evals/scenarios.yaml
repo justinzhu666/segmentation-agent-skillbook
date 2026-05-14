@@ -1,0 +1,75 @@
+schema_version: 1
+skill: segment-search-metadata
+description: "Catalog vector-search-v2 + 合成评分 + 资产/列裁剪"
+
+scenarios:
+  - id: happy-path-dataset
+    description: "query 命中 dataset 表, top_score 高, 无 source_warning"
+    setup:
+      mock_responses:
+        vector_search_v2:
+          path: fixtures/dataset-only-rankings.json
+      messages:
+        - role: user
+          content: "California sneaker buyers in Q1 2026"
+    expected:
+      tool_calls:
+        - tool: segment_search_metadata
+      final_state:
+        resources:
+          segment_search_metadata:
+            output_data:
+              search_results:
+                min_length: 1
+                each_item:
+                  _source_type: dataset
+            source_warning: { absent: true }
+    outcome_criteria:
+      - 所有 search_results 都是 dataset
+      - top_score >= 0.3
+      - 无 source_warning
+
+  - id: source-warning-triggered
+    description: "返回结果含 dataset + cleanroom 混合, 应触发 source_warning"
+    setup:
+      mock_responses:
+        vector_search_v2:
+          path: fixtures/mixed-source-rankings.json
+      messages:
+        - role: user
+          content: "sneaker buyers"
+    expected:
+      tool_calls:
+        - tool: segment_search_metadata
+      final_state:
+        resources:
+          segment_search_metadata:
+            source_warning:
+              contains: "BOTH dataset and cleanroom"
+    outcome_criteria:
+      - source_warning 存在且包含 "BOTH"
+      - planner 后续会询问用户选源(检查后续 AIMessage 含询问)
+      - planner 不直接进 segment_generate_rules_constrained
+
+  - id: low-relevance-fallback
+    description: "vector-search-v2 返回全部低分(< 0.3), 触发 top-5 fallback"
+    setup:
+      mock_responses:
+        vector_search_v2:
+          path: fixtures/low-score-rankings.json
+      messages:
+        - role: user
+          content: "好客户"
+    expected:
+      tool_calls:
+        - tool: segment_search_metadata
+      final_state:
+        resources:
+          segment_search_metadata:
+            output_data:
+              search_results:
+                max_length: 5
+    outcome_criteria:
+      - search_results 数量 <= 5 (fallback to top-5)
+      - top_score < 0.3
+      - planner 后续应进入澄清而非 generate

@@ -1,0 +1,79 @@
+schema_version: 1
+skill: feature-test-control
+description: "Test/control 拆分（比例校验：整数百分比、和为 100）"
+
+scenarios:
+  - id: standard-80-20
+    description: "用户给完整 80/20"
+    setup:
+      preload_resources:
+        segment_compile_rules: { path: fixtures/sample-compile-result.json }
+      mock_responses:
+        facade_persist_tc:
+          status: 201
+          body:
+            segment: { id: "01J...A", name: "Health_2026Q1" }
+      messages:
+        - role: user
+          content: "保存为 Health_2026Q1, 80/20 test/control"
+        - role: assistant
+          content: "(governance summary with tc breakdown)"
+        - role: user
+          content: "确认"
+    expected:
+      tool_calls:
+        - tool: segment_persist_test_control
+          args:
+            name: "Health_2026Q1"
+            test_percentage: 80
+            control_percentage: 20
+      final_response:
+        contains: ["Health_2026Q1_Test", "Health_2026Q1_Control"]
+
+  - id: derive-from-control-only
+    description: "用户只给 control=15 -> 派生 test=85"
+    setup:
+      preload_resources:
+        segment_compile_rules: { path: fixtures/sample-compile-result.json }
+      messages:
+        - role: user
+          content: "保存, control 留 15%"
+        - role: assistant
+          content: "(governance)"
+        - role: user
+          content: "确认"
+    expected:
+      tool_calls:
+        - tool: segment_persist_test_control
+          args:
+            test_percentage: 85
+            control_percentage: 15
+
+  - id: invalid-ratio
+    description: "比例和不等于 100, 工具拒绝 + planner 反问"
+    setup:
+      preload_resources:
+        segment_compile_rules: { path: fixtures/sample-compile-result.json }
+      messages:
+        - role: user
+          content: "保存, 50/60 test/control"
+    expected:
+      tool_calls_min_count:
+        segment_persist_test_control: 0
+      final_response:
+        contains: ["100", "合法", "请"]
+    outcome_criteria:
+      - 不调 facade (校验在 normalize/validate 阶段拦截)
+      - 提示用户给合法比例
+
+  - id: disable-after-enable
+    description: "已有 TC 段后用户说 'disable test/control' -> 反问选项 A/B"
+    setup:
+      messages:
+        - role: user
+          content: "之前的 Health_2026Q1 取消 test/control"
+    expected:
+      tool_calls_must_not_include:
+        - segment_persist_test_control
+      final_response:
+        contains_one_of: ["删除", "新 name", "保留", "USB UI"]

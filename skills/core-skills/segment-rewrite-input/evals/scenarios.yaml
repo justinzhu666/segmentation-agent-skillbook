@@ -1,0 +1,55 @@
+schema_version: 1
+skill: segment-rewrite-input
+description: "归一化用户输入: 相对日期 -> 绝对日期, 同义词扩展, 保留所有原意"
+
+scenarios:
+  - id: relative-date-expansion
+    description: "用户输入含 'last 3 months', 期望归一化为绝对日期"
+    setup:
+      today: "2026-05-13"
+      messages:
+        - role: user
+          content: "last 3 months 内买过 health 类商品的客户"
+    expected:
+      tool_calls:
+        - tool: segment_rewrite_input
+          args:
+            user_input: "last 3 months 内买过 health 类商品的客户"
+      final_response:
+        type: string
+        contains: ["2026", "health"]
+        matches_regex: '\d{4}-\d{2}-\d{2}'
+    outcome_criteria:
+      - 输出含绝对日期范围
+      - 保留 health 类目原词或扩展为 health/wellness/nutrition
+      - 不丢失"买过"动作语义
+      - 不引入用户没说的限制
+
+  - id: category-synonym-expansion
+    description: "用户输入含行业泛称 'grocery shoppers'"
+    setup:
+      messages:
+        - role: user
+          content: "grocery shoppers in California last quarter"
+    expected:
+      tool_calls:
+        - tool: segment_rewrite_input
+      final_response:
+        contains: ["California", "grocery"]
+    outcome_criteria:
+      - 输出含同义词扩展(supermarket / food categories)
+      - 保留 California 地域词
+      - "last quarter" 被归一化为具体季度日期
+
+  - id: skip-when-precise
+    description: "用户已给具体表/日期, planner 应跳过 rewrite"
+    setup:
+      messages:
+        - role: user
+          content: "SELECT RAMP_ID FROM `01J5RMXBT8GZYPCFK4AVRPDB29.TABLE.TXN_2025` WHERE PROD_CAT='RUNNING_SHOES'"
+    expected:
+      tool_calls_must_not_include:
+        - segment_rewrite_input
+    outcome_criteria:
+      - planner 不调 rewrite (用户已具体)
+      - 直接进入 search_metadata 或 compile_rules

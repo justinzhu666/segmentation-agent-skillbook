@@ -1,0 +1,72 @@
+schema_version: 1
+skill: segment-compile-rules
+description: "SQL -> binary tree (SegmentDefinition include/exclude)"
+
+scenarios:
+  - id: single-table-and-filters
+    description: "单表 + AND 多 filter"
+    setup:
+      preload_resources:
+        segment_search_metadata:
+          path: fixtures/sneaker-search-results.json
+      tool_input:
+        sql: |
+          SELECT RAMP_ID FROM `01J5...A.TABLE.TXN_2025`
+          WHERE PROD_CAT='sneaker' AND PURCHASE_DATE BETWEEN '2026-01-01' AND '2026-03-31'
+    expected:
+      tool_result:
+        success: true
+        segment_definition:
+          include:
+            type: Segmentation
+            audienceId: { matches_regex: '^01J' }
+            audienceName: TXN_2025
+            filters:
+              type: array
+              min_length: 2
+          exclude: null
+        not_supported_reasons: []
+    outcome_criteria:
+      - audienceId 是 UUID
+      - filters 含 contains/equals + between
+      - 类型推断: PROD_CAT='string', PURCHASE_DATE='date'
+
+  - id: intersect-two-tables
+    description: "跨两表 INTERSECT"
+    setup:
+      preload_resources:
+        segment_search_metadata:
+          path: fixtures/sneaker-and-demo-search.json
+      tool_input:
+        sql: |
+          (SELECT RAMP_ID FROM `T1.TABLE.TXN_2025` WHERE PROD_CAT='sneaker')
+          INTERSECT
+          (SELECT RAMP_ID FROM `T2.TABLE.USER_DEMO` WHERE STATE='CA')
+    expected:
+      tool_result:
+        segment_definition:
+          include:
+            type: SegmentLogic
+            logic: and
+            isGroup: false
+            left:
+              audienceName: TXN_2025
+            right:
+              audienceName: USER_DEMO
+
+  - id: nested-except-warning
+    description: "嵌套 EXCEPT, compile 成功但带 not_supported_reasons"
+    setup:
+      tool_input:
+        sql: |
+          (SELECT RAMP_ID FROM `T1.TABLE.A` EXCEPT SELECT RAMP_ID FROM `T1.TABLE.A` WHERE Y='z')
+          INTERSECT
+          SELECT RAMP_ID FROM `T1.TABLE.A` WHERE X='a'
+    expected:
+      tool_result:
+        success: true
+        not_supported_reasons:
+          contains: ["EXCEPT_NOT_AT_TOP_LEVEL"]
+    outcome_criteria:
+      - planner 收到后必须告诉用户 reason
+      - planner 不直接走 persist

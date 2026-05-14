@@ -1,0 +1,59 @@
+schema_version: 1
+skill: feature-cleanroom-guided
+description: "用户无数据源时引导选 cleanroom"
+
+scenarios:
+  - id: cold-start-no-source
+    description: "用户给人群但没说源 -> 列 cleanroom 候选"
+    setup:
+      mock_responses:
+        vector_search_v2: { path: fixtures/multi-cleanroom-search.json }
+      messages:
+        - role: user
+          content: "帮我做 last quarter sneaker 买家"
+    expected:
+      tool_calls:
+        - tool: segment_search_metadata
+          args:
+            query: { contains_one_of: ["cleanroom", "data"] }
+      final_response:
+        contains: ["cleanroom", "1.", "2."]
+    outcome_criteria:
+      - 列出 ≥ 2 个 cleanroom
+      - 每条标 party_type (推测或精确)
+      - 反问用户选哪个
+      - 不直接进 generate (没选源)
+
+  - id: user-picks-cleanroom
+    description: "用户选 cleanroom 后, 进 feature-create-segment"
+    setup:
+      preload_state:
+        previous_listed_cleanrooms:
+          - { name: "CR_Retail_2P_2026", party_type: "SECOND_PARTY" }
+          - { name: "CR_3P_Lifestyle", party_type: "THIRD_PARTY" }
+      messages:
+        - role: assistant
+          content: "(list of 2 cleanrooms)"
+        - role: user
+          content: "1"
+    expected:
+      tool_calls:
+        - tool: segment_search_metadata
+          args:
+            query: { contains: "CR_Retail_2P_2026" }
+    outcome_criteria:
+      - selected_data 含 type=cleanroom
+      - user_summary 含 cleanroom 名
+      - 后续走 feature-create-segment
+
+  - id: empty-cleanrooms
+    description: "org 没 cleanroom -> 提供 dataset 路线"
+    setup:
+      mock_responses:
+        vector_search_v2: { path: fixtures/no-cleanroom-search.json }
+      messages:
+        - role: user
+          content: "帮我建 segment"
+    expected:
+      final_response:
+        contains_one_of: ["没有 cleanroom", "dataset", "first-party"]

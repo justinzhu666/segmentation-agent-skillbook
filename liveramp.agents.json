@@ -1,0 +1,24 @@
+{
+  "agents": [
+    {
+      "name": "segmentation-agent",
+      "version": "0.1.0",
+      "graph": "./segment_build_graph.py:graph",
+      "deployment": {
+        "production": false,
+        "staging": false,
+        "development": {
+          "enabled": true,
+          "region": ["US"],
+          "public": false,
+          "debug": { "enabled": true, "show_reasoning_messages": true },
+          "auth": { "require-cac": true, "permission": "aiSegmentBuilding:aiSegments.create", "assistants-permission": "aiSegmentBuilding:aiSegments.admin" },
+          "ignore_agent_json": false
+        }
+      },
+      "description": "Build an audience segment from a natural language description.",
+      "point_of_contact": "",
+      "owning_team": "AI Engineering"
+    }
+  ]
+}

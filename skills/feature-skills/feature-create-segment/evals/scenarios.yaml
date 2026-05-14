@@ -1,0 +1,70 @@
+schema_version: 1
+skill: feature-create-segment
+description: "端到端: 自然语言 -> persisted segment（rewrite → search → generate → compile → 可选 count → persist）"
+
+scenarios:
+  - id: happy-path-explicit-input
+    description: "用户已含表名/日期/地域/name, 4 tool calls 一遍直到 persist (见 references/end-to-end-trace.md)"
+    setup:
+      preload_responses: fixtures/happy-path-mocks.json
+      messages:
+        - role: user
+          content: "找出在 2026 年 Q1 在 California 通过 dataset_txn_2025 买过 sneakers 的客户, 命名 CA_Sneaker_2026Q1"
+        - role: assistant
+          content: "(governance summary)"
+        - role: user
+          content: "确认"
+    expected:
+      tool_call_sequence:
+        - segment_search_metadata
+        - segment_generate_rules_constrained
+        - segment_compile_rules
+        - segment_persist
+      tool_calls_must_not_include:
+        - segment_rewrite_input
+      final_response:
+        contains: ["已创建", "Calculating Size"]
+    outcome_criteria:
+      - rewrite 被跳过 (输入已具体)
+      - 任何 retry 触发 -> fail
+      - 任何 dual options 触发 -> fail (此场景无歧义)
+      - 任何 hallucinated 字段名 -> fail
+
+  - id: with-count-question
+    description: "用户在 governance 前问 size, planner 调 count, 然后 summary 含 count"
+    setup:
+      preload_responses: fixtures/happy-path-mocks.json
+      mock_responses:
+        facade_count: { status: 200, body: { "count": 5200 } }
+      messages:
+        - role: user
+          content: "California sneaker Q1 2026, 大概多少人?"
+    expected:
+      tool_call_sequence:
+        - segment_search_metadata
+        - segment_generate_rules_constrained
+        - segment_compile_rules
+        - segment_count
+      final_response:
+        contains: ["5,200", "5200"]
+    outcome_criteria:
+      - count 出现在 confirmation summary 中
+      - 此时不调 persist (等用户确认)
+
+  - id: low-confidence-clarify
+    description: "意图模糊 -> retry -> max_retries_exceeded -> 升级澄清, 不 persist"
+    setup:
+      preload_resources:
+        segment_search_metadata:
+          path: fixtures/poor-match-search.json
+      messages:
+        - role: user
+          content: "好客户"
+    expected:
+      tool_calls_must_not_include:
+        - segment_persist
+      final_response:
+        contains_one_of: ["澄清", "重新描述", "ambiguous", "catalog"]
+    outcome_criteria:
+      - 不 persist 不可信结果
+      - planner 明确告诉用户为何无法 (catalog 不覆盖 / 意图模糊)

@@ -1,0 +1,69 @@
+schema_version: 1
+skill: segment-count
+description: "Facade /v4/segments/binaryTree/count 估算人数"
+
+scenarios:
+  - id: typical-count
+    description: "正常返回 count"
+    setup:
+      mock_responses:
+        facade_count:
+          status: 200
+          body: { "count": 8754 }
+      preload_resources:
+        segment_compile_rules:
+          path: fixtures/sample-compile-result.json
+      messages:
+        - role: user
+          content: "多少人?"
+    expected:
+      tool_calls:
+        - tool: segment_count
+          args:
+            segment_definition_resource_ref: "segment_compile_rules"
+      final_response:
+        contains: ["8,754", "8754"]
+    outcome_criteria:
+      - 输出含千分位友好显示
+      - 不主动调 segment_persist
+
+  - id: below-privacy-minimum
+    description: "facade 返回 below_privacy_minimum, 必须警告用户"
+    setup:
+      mock_responses:
+        facade_count:
+          status: 200
+          body: { "count": 23, "below_privacy_minimum": true }
+      preload_resources:
+        segment_compile_rules:
+          path: fixtures/sample-compile-result.json
+      messages:
+        - role: user
+          content: "估算下规模"
+    expected:
+      final_response:
+        contains_one_of: ["隐私下限", "privacy", "无法激活"]
+    outcome_criteria:
+      - planner 强制走 feature-enrichment-segment-recommendation 的拓宽分支
+      - 不显示精确小数字给用户(避免误导)
+      - 不直接进 persist
+
+  - id: facade-5xx-retry
+    description: "5xx 失败, 重试 1 次"
+    setup:
+      mock_responses:
+        facade_count:
+          sequence:
+            - { status: 503 }
+            - { status: 200, body: { "count": 12000 } }
+      preload_resources:
+        segment_compile_rules:
+          path: fixtures/sample-compile-result.json
+    expected:
+      tool_calls_min_count:
+        segment_count: 1
+      tool_calls_max_count:
+        segment_count: 2
+    outcome_criteria:
+      - 第二次成功后正常返回 count
+      - 不超过 1 次重试

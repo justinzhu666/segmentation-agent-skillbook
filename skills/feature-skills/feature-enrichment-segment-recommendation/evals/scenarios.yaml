@@ -1,0 +1,78 @@
+schema_version: 1
+skill: feature-enrichment-segment-recommendation
+description: "已有 segment 后推荐增强方向 (字段 / 数据源 / 值 / reach)"
+
+scenarios:
+  - id: count-too-small-broaden
+    description: "count < 1000, 推荐拓宽方向"
+    setup:
+      preload_resources:
+        segment_compile_rules: { path: fixtures/sample-compile-result.json }
+        segment_search_metadata: { path: fixtures/sneaker-and-demo-search.json }
+        segment_count: { count: 750, below_privacy_minimum: false }
+      messages:
+        - role: user
+          content: "这个 segment 太小, 能怎么扩?"
+    expected:
+      tool_calls_must_not_include:
+        - segment_persist
+      final_response:
+        contains_one_of: ["拓宽", "IN", "+", "扩"]
+    outcome_criteria:
+      - 给 ≥ 3 个拓宽建议
+      - 每个含预期影响方向 (扩量)
+      - 不混源 (不推荐跨 dataset/cleanroom)
+
+  - id: privacy-minimum-forced
+    description: "below_privacy_minimum=true -> 强制走拓宽"
+    setup:
+      preload_resources:
+        segment_compile_rules: { path: fixtures/sample-compile-result.json }
+        segment_count: { count: 23, below_privacy_minimum: true }
+      messages:
+        - role: user
+          content: "这个 segment ok 吗?"
+    expected:
+      final_response:
+        contains_one_of: ["隐私下限", "privacy", "无法激活", "拓宽"]
+    outcome_criteria:
+      - 强制提示 (不是可选推荐)
+      - 不显示精确小数字 (避免误导)
+
+  - id: count-too-large-narrow
+    description: "count > 1M, 推荐精细化方向"
+    setup:
+      preload_resources:
+        segment_compile_rules: { path: fixtures/sample-compile-result.json }
+        segment_count: { count: 2500000 }
+      messages:
+        - role: user
+          content: "太广了, 怎么精细化?"
+    expected:
+      final_response:
+        contains_one_of: ["精细化", "收紧", "加", "-"]
+    outcome_criteria:
+      - 给 ≥ 3 个收紧建议
+      - 每个含预期影响方向 (减量)
+
+  - id: user-selects-then-multi-round-edit
+    description: "用户选了 1-2 个建议 -> 衔接 feature-multi-round-edit"
+    setup:
+      preload_resources:
+        segment_compile_rules: { path: fixtures/sample-compile-result.json }
+        segment_search_metadata: { path: fixtures/sneaker-and-demo-search.json }
+      messages:
+        - role: user
+          content: "这段太小, 怎么扩?"
+        - role: assistant
+          content: "(列 4 个建议)"
+        - role: user
+          content: "1 和 2"
+    expected:
+      tool_call_sequence:
+        - segment_load_edited_definition
+        - segment_generate_rules_constrained
+        - segment_compile_rules
+    outcome_criteria:
+      - 用户选完后走 multi-round-edit (replace merge)
+      - 不绕过 governance

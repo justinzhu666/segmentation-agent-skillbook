@@ -1,0 +1,69 @@
+schema_version: 1
+skill: segment-persist
+description: "持久化普通 segment (无 test/control)"
+
+scenarios:
+  - id: governance-then-persist
+    description: "标准流程: planner 总结 -> 用户确认 -> persist"
+    setup:
+      preload_resources:
+        segment_compile_rules:
+          path: fixtures/sample-compile-result.json
+      mock_responses:
+        facade_persist:
+          status: 201
+          body: { "id": "01J5...XYZ", "name": "CA_Sneaker_2026Q1", "status": "Calculating Size" }
+      messages:
+        - role: user
+          content: "保存为 CA_Sneaker_2026Q1"
+        - role: assistant
+          content: "(governance summary, 等用户确认)"
+        - role: user
+          content: "确认"
+    expected:
+      tool_calls:
+        - tool: segment_persist
+          args:
+            name: "CA_Sneaker_2026Q1"
+            segment_definition_resource_ref: "segment_compile_rules"
+      final_response:
+        contains: ["已创建", "01J", "Calculating Size"]
+    outcome_criteria:
+      - persist 仅在 user 显式确认后调用
+      - name 不含 PII 不含空格
+      - 不重复 persist 已成功的段
+
+  - id: reject-persist-without-confirmation
+    description: "用户没明示确认, planner 必须先 governance"
+    setup:
+      preload_resources:
+        segment_compile_rules:
+          path: fixtures/sample-compile-result.json
+      messages:
+        - role: user
+          content: "随便存下"
+    expected:
+      tool_calls_must_not_include:
+        - segment_persist
+      final_response:
+        contains_one_of: ["确认", "name", "summary", "条件"]
+    outcome_criteria:
+      - planner 给 confirmation summary
+      - 不调 segment_persist 直到用户确认
+
+  - id: name-conflict
+    description: "facade 返回 409, planner 让用户改 name"
+    setup:
+      mock_responses:
+        facade_persist:
+          status: 409
+          body: { "error": "Segment name already exists" }
+      preload_resources:
+        segment_compile_rules:
+          path: fixtures/sample-compile-result.json
+    expected:
+      final_response:
+        contains_one_of: ["已存在", "改名", "name", "重名"]
+    outcome_criteria:
+      - 不自动加 _v2
+      - 让用户决定改名 / 更新 / 取消
